@@ -207,29 +207,41 @@ export async function uploadBackupToGitHub(characterList: Record<string, any>): 
   return count;
 }
 
+function base64ToUtf8(b64: string): string {
+  const binary = atob(b64.replace(/\s/g, ''));
+  const bytes = new Uint8Array(binary.length);
+  for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
+  return new TextDecoder().decode(bytes);
+}
+
 /** 从 GitHub 私人 repo 拉回最新备份，返回角色清单（与备份档 payload.characters 同格式）。 */
 export async function fetchBackupFromGitHub(): Promise<any[]> {
   const cfg = getGitHubBackupConfig();
   if (!cfg) throw new Error('尚未设定 GitHub 备份');
-  // 备份档通常数 MB，超过 Contents API 回传 base64 content 的 1MB 上限，
-  // 必须用 raw media type 直接拿原始档内容（上限 100MB）。
-  const res = await fetch(`https://api.github.com/repos/${cfg.repo}/contents/${GITHUB_BACKUP_PATH}`, {
-    headers: {
-      Authorization: `Bearer ${cfg.token}`,
-      Accept: 'application/vnd.github.raw+json',
-      'X-GitHub-Api-Version': '2022-11-28',
-    },
-  });
-  if (res.status === 404) throw new Error('GitHub repo 里还没有备份档（或 token 缺 Contents 权限），请先在原电脑按「立即备份全部」');
-  if (!res.ok) throw new Error(githubErrorMessage(res.status));
-  const text = await res.text();
-  if (!text) throw new Error('备份档内容为空');
-  let parsed = JSON.parse(text);
-  // 若回传的是 contents metadata 而非档案内容，改抓 download_url（大档案走这条）
-  if (parsed && parsed.type !== 'backup' && typeof parsed.download_url === 'string' && parsed.download_url) {
-    const rawRes = await fetch(parsed.download_url);
-    if (rawRes.ok) parsed = JSON.parse(await rawRes.text());
+  // 备份档通常数 MB：Contents API 只回 metadata（content 为空），
+  // 要拿 sha 再走 Git Blobs API 的 raw media type 读原档（上限 100MB）。
+  const metaRes = await githubApi(cfg, 'GET', `/repos/${cfg.repo}/contents/${GITHUB_BACKUP_PATH}`);
+  if (metaRes.status === 404) throw new Error('GitHub repo 里还没有备份档（或 token 缺 Contents 权限），请先在原电脑按「立即备份全部」');
+  if (!metaRes.ok) throw new Error(githubErrorMessage(metaRes.status));
+  const meta = await metaRes.json();
+
+  let text = '';
+  if (meta.content && meta.encoding === 'base64') {
+    text = base64ToUtf8(meta.content);
+  } else if (meta.sha) {
+    const blobRes = await fetch(`https://api.github.com/repos/${cfg.repo}/git/blobs/${meta.sha}`, {
+      headers: {
+        Authorization: `Bearer ${cfg.token}`,
+        Accept: 'application/vnd.github.raw+json',
+        'X-GitHub-Api-Version': '2022-11-28',
+      },
+    });
+    if (!blobRes.ok) throw new Error(githubErrorMessage(blobRes.status));
+    text = await blobRes.text();
   }
+  if (!text) throw new Error('备份档内容为空');
+
+  const parsed = JSON.parse(text);
   const characters = parsed?.payload?.characters;
   if (parsed?.type !== 'backup' || !Array.isArray(characters) || !characters.length) {
     const keys = parsed && typeof parsed === 'object' ? Object.keys(parsed).slice(0, 6).join('/') : '无';
