@@ -232,6 +232,33 @@ export async function fetchBackupFromGitHub(): Promise<any[]> {
 }
 
 /**
+ * 逐一还原备份中的角色（备份档导入与 GitHub 还原共用）。
+ * importCharacter 为 characterStore.importCharacter。
+ */
+export async function importBackupCharacters(
+  list: any[],
+  importCharacter: (data: any) => Promise<unknown>,
+): Promise<{ ok: number; failed: string[] }> {
+  let ok = 0;
+  const failed: string[] = [];
+  for (const c of list) {
+    try {
+      const characterData = c.角色信息;
+      characterData.存档列表 = {};
+      if (Array.isArray(c.存档列表)) {
+        characterData._导入存档列表 = c.存档列表;
+      }
+      await importCharacter(characterData);
+      ok++;
+    } catch (error) {
+      console.error('还原角色失败', error);
+      failed.push(c?.角色信息?.角色?.名字 || '未知角色');
+    }
+  }
+  return { ok, failed };
+}
+
+/**
  * 每日自动备份：开关开启且今天还没备份过时执行。
  * 已设定 GitHub 时优先上云，失败退回本机下载；未设定则直接本机下载。
  * 在每回合成功后调用即可，内部按日期节流，同日只跑一次。
