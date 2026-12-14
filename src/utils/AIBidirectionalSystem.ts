@@ -43,6 +43,31 @@ const DEFAULT_INITIAL_ACTION_OPTIONS = ['四处走动熟悉环境', '查看自�
 
 const emptyGmResponse = (): GM_Response => ({ text: '', mid_term_memory: '', tavern_commands: [], action_options: [] });
 
+/**
+ * 空壳叙事侦测：AI 把提示词模板里的占位字（「叙事正文」等）原样抄回，
+ * 或只吐出极短文本。这类响应结构合法却没有剧情，一旦写入存档，
+ * 叙事历史与中期记忆就被污染，只能手动回溯。正常回合正文数百字起跳，
+ * 清理后不足 20 字必为空壳。
+ */
+const DEGENERATE_NARRATIVE_PLACEHOLDERS = new Set([
+  '叙事正文', '开局叙事正文', '叙事文本', '剧情正文', '正文内容', '正文',
+  'placeholder', 'todo', '待填充', '此处省略', '以下省略', '省略',
+]);
+
+export function isDegenerateNarrativeText(text: unknown): boolean {
+  if (typeof text !== 'string') return true;
+  // 去掉开头的时间戳/标题行（【…】、[…]、日期行）
+  const lines = text.split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
+  while (lines.length && (/^【[^】]*】$/.test(lines[0]) || /^\[[^\]]*\]$/.test(lines[0]) || /^\d{3,4}[-/年]/.test(lines[0]))) {
+    lines.shift();
+  }
+  const cleaned = lines.join('').replace(/[\s\p{P}\p{S}]/gu, '');
+  if (!cleaned) return true;
+  if (cleaned === '画面在这一刻定格') return false; // 纯图片回合的固定文案
+  if (DEGENERATE_NARRATIVE_PLACEHOLDERS.has(cleaned.toLowerCase())) return true;
+  return cleaned.length < 20;
+}
+
 /** 记忆中心「自定义中期 / 长期记忆格式」（留空返回空字符串） */
 function readMemoryFormatSetting(key: 'midTermFormat' | 'longTermFormat'): string {
   try {
@@ -808,11 +833,12 @@ ${stateJsonString}
             step1Text = this.extractNarrativeText(step1RawText);
             const peeledStep1 = harvestStoryImages({ text: step1Text, raw: step1RawText });
             step1Text = peeledStep1.text;
-            if (step1Text.trim().length > 0 || peeledStep1.images.length) {
+            if ((step1Text.trim().length > 0 && !isDegenerateNarrativeText(step1Text)) || peeledStep1.images.length) {
               if (peeledStep1.images.length) storyImages.push(...peeledStep1.images);
               if (!step1Text.trim()) step1Text = '画面在这一刻定格。';
               break;
             }
+            if (step1Text.trim()) console.warn(`[分步生成] 第1步第${attempt}次为空壳叙事，重试:`, step1Text.substring(0, 50));
             step1Text = '';
           } catch (e) {
             console.warn(`[分步生成] 第1步第${attempt}次失败:`, e);
@@ -858,15 +884,21 @@ ${step1Text}
         };
       } else {
         // 一次性生成：正文 + 指令 + 行动选项在同一个 JSON 响应里
-        response = String(await aiService.generate({
-          user_input: userActionForAI,
-          should_stream: useStreaming,
-          generation_id: generationId,
-          usageType: 'main',
-          injects,
-          onStreamChunk: options?.onStreamChunk,
-        }));
-        gmResponse = this.parseAIResponseLenient(response, settings.mainForceJson, actionOptionsEnabled, DEFAULT_ACTION_OPTIONS);
+        // 空壳叙事（占位正文）自动重打一次，避免污染存档
+        for (let attempt = 1; attempt <= 2; attempt++) {
+          if (attempt > 1) options?.onProgressUpdate?.('AI返回空壳叙事，正在重试…');
+          response = String(await aiService.generate({
+            user_input: userActionForAI,
+            should_stream: useStreaming,
+            generation_id: attempt > 1 ? `${generationId}_retry${attempt}` : generationId,
+            usageType: 'main',
+            injects,
+            onStreamChunk: options?.onStreamChunk,
+          }));
+          gmResponse = this.parseAIResponseLenient(response, settings.mainForceJson, actionOptionsEnabled, DEFAULT_ACTION_OPTIONS);
+          if (!isDegenerateNarrativeText(gmResponse.text)) break;
+          console.warn(`[AI双向系统] 第${attempt}次响应为空壳叙事:`, String(gmResponse.text || '').substring(0, 50));
+        }
       }
 
       const peeledReply = harvestStoryImages({
@@ -922,6 +954,12 @@ ${step1Text}
     if (shouldAbort()) {
       console.log('[AI System] Abort detected, skip command execution');
       return gmResponse;
+    }
+    // 空壳叙事拦截：重试后仍为占位正文时，宁可报错让玩家重发，也不写入存档
+    // （「（AI生成失败）」是既有的失败恢复文案，保留原行为）
+    if (isDegenerateNarrativeText(gmResponse?.text) && !gmResponse?.storyImages?.length && gmResponse?.text?.trim() !== '（AI生成失败）') {
+      console.error('[AI双向系统] 空壳叙事拦截，未写入存档:', String(gmResponse?.text || '').substring(0, 100));
+      throw new Error('AI返回了空壳叙事（占位正文），已拦截未写入存档，请重新发送');
     }
     try {
       // 🔥 使用 v3 而不是原始 saveData，因为 maybeTriggerScheduledWorldEvent 可能已修改了 v3（如下次事件时间）
