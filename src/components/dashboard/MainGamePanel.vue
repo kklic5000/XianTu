@@ -275,7 +275,7 @@ import { useUIStore } from '@/stores/uiStore';
 import { panelBus } from '@/utils/panelBus';
 import { chatBus, type ChatBusPayload } from '@/utils/chatBus';
 import { EnhancedActionQueueManager } from '@/utils/enhancedActionQueue';
-import { AIBidirectionalSystem, getTavernHelper } from '@/utils/AIBidirectionalSystem';
+import { AIBidirectionalSystem, getTavernHelper, isDegenerateNarrativeText } from '@/utils/AIBidirectionalSystem';
 import { isTavernEnv } from '@/utils/tavern';
 import { toast } from '@/utils/toast';
 import { calculateAgeFromBirthdate } from '@/utils/lifespanCalculator';
@@ -1155,6 +1155,8 @@ const validateAIResponse = (response: unknown): { isValid: boolean; errors: stri
   // 检查基本结构
   if (!resp.text || typeof resp.text !== 'string') {
     errors.push('缺少有效的text字段');
+  } else if (isDegenerateNarrativeText(resp.text)) {
+    errors.push('text为空壳叙事（占位正文或过短）');
   }
 
   // 检查mid_term_memory字段（必须）
@@ -1685,6 +1687,10 @@ const sendMessage = async () => {
       toast.success('天机重现');
       // 清空已发送的图片
       clearImages();
+      // 每日自动备份全存档（同日只跑一次，角色管理页可关闭）
+      import('@/utils/saveBackup')
+        .then(({ maybeDailyAutoBackup }) => maybeDailyAutoBackup(characterStore.rootState.角色列表))
+        .catch((backupError) => console.warn('[自动备份] 失败（非致命）', backupError));
     }
 
     // 🔥 统一清除AI处理状态（成功路径）
