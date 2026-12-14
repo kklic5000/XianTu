@@ -133,6 +133,11 @@
           <input ref="fileInput" type="file" accept=".json" hidden @change="onFile" />
         </section>
 
+        <section class="side-sec">
+          <h4 class="gm-label">云端备份（GitHub 私人 repo）</h4>
+          <GitHubBackupSettings show-daily-toggle />
+        </section>
+
         <details class="danger-zone">
           <summary><TriangleAlert :size="14" />危险操作</summary>
           <div class="ops">
@@ -160,6 +165,7 @@ import { askText, confirmDialog } from '@/composables/useDialog';
 import { formatRealmWithStage } from '@/utils/realmUtils';
 import { toast } from '@/utils/toast';
 import EmptyState from '@/components/game/EmptyState.vue';
+import GitHubBackupSettings from '@/components/common/GitHubBackupSettings.vue';
 import SealBadge from '@/components/game/SealBadge.vue';
 
 defineOptions({ name: 'SavePage' });
