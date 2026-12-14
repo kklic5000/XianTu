@@ -224,10 +224,16 @@ export async function fetchBackupFromGitHub(): Promise<any[]> {
   if (!res.ok) throw new Error(githubErrorMessage(res.status));
   const text = await res.text();
   if (!text) throw new Error('备份档内容为空');
-  const parsed = JSON.parse(text);
+  let parsed = JSON.parse(text);
+  // 若回传的是 contents metadata 而非档案内容，改抓 download_url（大档案走这条）
+  if (parsed && parsed.type !== 'backup' && typeof parsed.download_url === 'string' && parsed.download_url) {
+    const rawRes = await fetch(parsed.download_url);
+    if (rawRes.ok) parsed = JSON.parse(await rawRes.text());
+  }
   const characters = parsed?.payload?.characters;
   if (parsed?.type !== 'backup' || !Array.isArray(characters) || !characters.length) {
-    throw new Error('GitHub 上的备份档格式不正确');
+    const keys = parsed && typeof parsed === 'object' ? Object.keys(parsed).slice(0, 6).join('/') : '无';
+    throw new Error(`GitHub 上的备份档格式不正确（type=${parsed?.type ?? '无'}，栏位=${keys}，大小=${text.length}）`);
   }
   return characters;
 }
