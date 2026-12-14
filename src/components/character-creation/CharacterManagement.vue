@@ -132,7 +132,37 @@
                 <Wrench :size="14" />
                 <span>{{ $t('旧版本') }}</span>
               </button>
+              <button type="button" class="cc-btn small" :title="$t('GitHub 私人 repo 云端备份设定')" @click="showGitHubSettings = !showGitHubSettings">
+                <Cloud :size="14" />
+                <span>{{ githubConfigured ? $t('云端备份:开') : $t('云端备份') }}</span>
+              </button>
             </div>
+          </div>
+
+          <div v-if="showGitHubSettings" class="github-backup-box">
+            <p class="github-backup-note">
+              {{ $t('设定后，每日备份会自动上传到你的 GitHub 私人 repo（附版本历史），不再下载到本机。token 只存在这台浏览器，请用只授权该 repo 的 fine-grained token。') }}
+            </p>
+            <div class="cc-field">
+              <label>{{ $t('私人 repo（owner/repo）') }}</label>
+              <input v-model.trim="githubRepo" class="cc-input" type="text" placeholder="kklic5000/xiantu-saves" autocomplete="off" />
+            </div>
+            <div class="cc-field">
+              <label>{{ $t('Token（Contents 读写）') }}</label>
+              <input v-model.trim="githubToken" class="cc-input" type="password" placeholder="github_pat_..." autocomplete="off" />
+            </div>
+            <div class="github-backup-actions">
+              <button type="button" class="cc-btn small primary" :disabled="loading" @click="handleSaveGitHubConfig">
+                <span>{{ $t('保存并测试') }}</span>
+              </button>
+              <button type="button" class="cc-btn small" :disabled="loading || !githubConfigured" @click="handleRestoreFromGitHub">
+                <span>{{ $t('从 GitHub 还原') }}</span>
+              </button>
+              <button v-if="githubConfigured" type="button" class="cc-btn small" :disabled="loading" @click="handleClearGitHubConfig">
+                <span>{{ $t('清除设定') }}</span>
+              </button>
+            </div>
+            <p v-if="githubStatus" class="github-backup-status">{{ githubStatus }}</p>
           </div>
 
           <div class="characters-list">
@@ -504,7 +534,10 @@ import { ensureSaveDataHasTavernNsfw } from '@/utils/nsfw';
 import { isSaveDataV3, migrateSaveDataToLatest } from '@/utils/saveMigration';
 import { validateSaveDataV3 } from '@/utils/saveValidationV3';
 import { createDadBundle, unwrapDadBundle } from '@/utils/dadBundle';
-import { downloadFullBackup, isAutoBackupEnabled, setAutoBackupEnabled } from '@/utils/saveBackup';
+import {
+  downloadFullBackup, isAutoBackupEnabled, setAutoBackupEnabled,
+  getGitHubBackupConfig, setGitHubBackupConfig, testGitHubBackupConfig, fetchBackupFromGitHub,
+} from '@/utils/saveBackup';
 import type { SaveDataV3 } from '@/types/saveSchemaV3';
 import { verifyStoredToken } from '@/services/request';
 import { isBackendConfigured } from '@/services/backendConfig';
@@ -537,6 +570,11 @@ const promptInput = ref<HTMLInputElement | null>(null);
 const fileInput = ref<HTMLInputElement | null>(null);
 const isCharacterPanelOpen = ref(false);
 const autoBackupEnabled = ref(isAutoBackupEnabled());
+const showGitHubSettings = ref(false);
+const githubRepo = ref(getGitHubBackupConfig()?.repo || '');
+const githubToken = ref(getGitHubBackupConfig()?.token || '');
+const githubConfigured = ref(!!getGitHubBackupConfig());
+const githubStatus = ref('');
 const loading = ref(false);
 const isLoadingSaves = ref(false); // 新增：用于控制存档加载状态
 const importMode = ref<'character' | 'saves'>('character');
@@ -1327,6 +1365,101 @@ const toggleAutoBackup = () => {
   toast.info(autoBackupEnabled.value ? '每日自动备份已开启' : '每日自动备份已关闭');
 };
 
+// 还原全存档备份的角色清单（备份档导入与 GitHub 还原共用）
+const restoreBackupCharacters = (list: any[], onDone?: () => void) => {
+  const names = list.map((c: any) => c?.角色信息?.角色?.名字 || '未知角色').join('、');
+  showConfirm(
+    '还原全存档备份',
+    `确定要还原备份中的 ${list.length} 个角色（${names}）吗？同名角色可能被拒绝，建议先备份现有存档。`,
+    async () => {
+      loading.value = true;
+      let ok = 0;
+      const failed: string[] = [];
+      for (const c of list) {
+        try {
+          const characterData = c.角色信息;
+          characterData.存档列表 = {};
+          if (Array.isArray(c.存档列表)) {
+            characterData._导入存档列表 = c.存档列表;
+          }
+          await characterStore.importCharacter(characterData);
+          ok++;
+        } catch (error) {
+          console.error('还原角色失败', error);
+          failed.push(c?.角色信息?.角色?.名字 || '未知角色');
+        }
+      }
+      loading.value = false;
+      onDone?.();
+      if (ok) toast.success(`成功还原 ${ok} 个角色`);
+      if (failed.length) toast.error(`以下角色还原失败（可能同名已存在）: ${failed.join('、')}`);
+    },
+    onDone
+  );
+};
+
+// 保存并测试 GitHub 云端备份设定
+const handleSaveGitHubConfig = async () => {
+  const repo = githubRepo.value.trim();
+  const token = githubToken.value.trim();
+  if (!/^[\w.-]+\/[\w.-]+$/.test(repo)) {
+    toast.error('repo 格式不正确，请填 owner/repo，例如 kklic5000/xiantu-saves');
+    return;
+  }
+  if (!token) {
+    toast.error('请填入 token');
+    return;
+  }
+  loading.value = true;
+  githubStatus.value = '测试连线中…';
+  try {
+    const { fullName, isPrivate } = await testGitHubBackupConfig({ repo, token });
+    const save = () => {
+      setGitHubBackupConfig({ repo, token });
+      githubConfigured.value = true;
+      githubStatus.value = `已连接 ${fullName}（${isPrivate ? '私人' : '公开'} repo），每日备份将自动上传到这里`;
+      toast.success('GitHub 云端备份设定完成');
+    };
+    if (!isPrivate) {
+      showConfirm(
+        '警告：这是公开 repo',
+        `${fullName} 是公开 repo，备份上去的存档全世界都看得到。强烈建议改用私人 repo。仍要使用吗？`,
+        save,
+        () => { githubStatus.value = '已取消，未保存设定'; }
+      );
+    } else {
+      save();
+    }
+  } catch (error) {
+    githubStatus.value = '';
+    toast.error('连线测试失败: ' + (error instanceof Error ? error.message : '未知错误'));
+  } finally {
+    loading.value = false;
+  }
+};
+
+// 清除 GitHub 云端备份设定
+const handleClearGitHubConfig = () => {
+  setGitHubBackupConfig(null);
+  githubConfigured.value = false;
+  githubToken.value = '';
+  githubStatus.value = '已清除设定，每日备份改回下载到本机';
+  toast.info('GitHub 云端备份已关闭');
+};
+
+// 从 GitHub 私人 repo 还原最新备份
+const handleRestoreFromGitHub = async () => {
+  loading.value = true;
+  try {
+    const list = await fetchBackupFromGitHub();
+    loading.value = false;
+    restoreBackupCharacters(list);
+  } catch (error) {
+    loading.value = false;
+    toast.error('从 GitHub 拉取备份失败: ' + (error instanceof Error ? error.message : '未知错误'));
+  }
+};
+
 // 导入角色
 const importCharacter = () => {
   importMode.value = 'character';
@@ -1356,35 +1489,7 @@ const handleImportFile = async (event: Event) => {
       if (!list.length) {
         throw new Error('备份文件中没有角色');
       }
-      const names = list.map((c: any) => c?.角色信息?.角色?.名字 || '未知角色').join('、');
-      showConfirm(
-        '还原全存档备份',
-        `确定要还原备份中的 ${list.length} 个角色（${names}）吗？同名角色可能被拒绝，建议先备份现有存档。`,
-        async () => {
-          loading.value = true;
-          let ok = 0;
-          const failed: string[] = [];
-          for (const c of list) {
-            try {
-              const characterData = c.角色信息;
-              characterData.存档列表 = {};
-              if (Array.isArray(c.存档列表)) {
-                characterData._导入存档列表 = c.存档列表;
-              }
-              await characterStore.importCharacter(characterData);
-              ok++;
-            } catch (error) {
-              console.error('还原角色失败', error);
-              failed.push(c?.角色信息?.角色?.名字 || '未知角色');
-            }
-          }
-          loading.value = false;
-          resetInput();
-          if (ok) toast.success(`成功还原 ${ok} 个角色`);
-          if (failed.length) toast.error(`以下角色还原失败（可能同名已存在）: ${failed.join('、')}`);
-        },
-        resetInput
-      );
+      restoreBackupCharacters(list, resetInput);
       return;
     }
 
@@ -1758,6 +1863,38 @@ const handleImportFile = async (event: Event) => {
 .panel-head-actions {
   display: flex;
   gap: 0.4rem;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+}
+
+/* ---------- GitHub 云端备份设定 ---------- */
+.github-backup-box {
+  margin: 0.6rem 0.6rem 0;
+  padding: 0.7rem;
+  border: 1px solid rgba(var(--cc-gold-rgb), 0.25);
+  border-radius: 0.6rem;
+  display: flex;
+  flex-direction: column;
+  gap: 0.55rem;
+}
+
+.github-backup-note {
+  margin: 0;
+  font-size: 0.78rem;
+  line-height: 1.5;
+  color: var(--cc-text-3);
+}
+
+.github-backup-actions {
+  display: flex;
+  gap: 0.4rem;
+  flex-wrap: wrap;
+}
+
+.github-backup-status {
+  margin: 0;
+  font-size: 0.78rem;
+  color: var(--cc-gold);
 }
 
 /* ---------- 角色卡 ---------- */
