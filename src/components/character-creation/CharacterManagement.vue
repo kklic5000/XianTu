@@ -117,6 +117,13 @@
               <span class="count-chip">{{ allCharacterCount }}</span>
             </div>
             <div class="panel-head-actions">
+              <button type="button" class="cc-btn small" :title="$t('备份全部角色存档到本机（导入时选备份档即可还原）')" @click="handleBackupAll">
+                <Download :size="14" />
+                <span>{{ $t('备份全部') }}</span>
+              </button>
+              <button type="button" class="cc-btn small" :title="$t('每日自动备份开关：每天游玩时自动下载一份全存档备份')" @click="toggleAutoBackup">
+                <span>{{ autoBackupEnabled ? $t('每日备份:开') : $t('每日备份:关') }}</span>
+              </button>
               <button type="button" class="cc-btn small" :title="$t('导入角色')" @click="importCharacter">
                 <Upload :size="14" />
                 <span>{{ $t('导入') }}</span>
@@ -285,12 +292,12 @@
                         <span class="value">{{ normalizeSaveDataV3(slot.存档数据)?.角色?.属性?.气血?.当前 ?? 0 }}/{{ normalizeSaveDataV3(slot.存档数据)?.角色?.属性?.气血?.上限 ?? 0 }}</span>
                       </div>
                       <div class="stat vital-qi">
-                        <span class="label">灵气</span>
-                        <span class="value">{{ normalizeSaveDataV3(slot.存档数据)?.角色?.属性?.灵气?.当前 ?? 0 }}/{{ normalizeSaveDataV3(slot.存档数据)?.角色?.属性?.灵气?.上限 ?? 0 }}</span>
+                        <span class="label">内力</span>
+                        <span class="value">{{ normalizeSaveDataV3(slot.存档数据)?.角色?.属性?.内力?.当前 ?? normalizeSaveDataV3(slot.存档数据)?.角色?.属性?.灵气?.当前 ?? 0 }}/{{ normalizeSaveDataV3(slot.存档数据)?.角色?.属性?.内力?.上限 ?? normalizeSaveDataV3(slot.存档数据)?.角色?.属性?.灵气?.上限 ?? 0 }}</span>
                       </div>
                       <div class="stat vital-sense">
-                        <span class="label">神识</span>
-                        <span class="value">{{ normalizeSaveDataV3(slot.存档数据)?.角色?.属性?.神识?.当前 ?? 0 }}/{{ normalizeSaveDataV3(slot.存档数据)?.角色?.属性?.神识?.上限 ?? 0 }}</span>
+                        <span class="label">感知</span>
+                        <span class="value">{{ normalizeSaveDataV3(slot.存档数据)?.角色?.属性?.感知?.当前 ?? normalizeSaveDataV3(slot.存档数据)?.角色?.属性?.神识?.当前 ?? 0 }}/{{ normalizeSaveDataV3(slot.存档数据)?.角色?.属性?.感知?.上限 ?? normalizeSaveDataV3(slot.存档数据)?.角色?.属性?.神识?.上限 ?? 0 }}</span>
                       </div>
                       <div class="stat">
                         <span class="label">声望</span>
@@ -355,12 +362,12 @@
                     <span class="value">{{ normalizeSaveDataV3(selectedCharacter.存档列表['云端修行'].存档数据)?.角色?.属性?.气血?.当前 ?? 0 }}/{{ normalizeSaveDataV3(selectedCharacter.存档列表['云端修行'].存档数据)?.角色?.属性?.气血?.上限 ?? 0 }}</span>
                   </div>
                   <div class="stat vital-qi">
-                    <span class="label">灵气</span>
-                    <span class="value">{{ normalizeSaveDataV3(selectedCharacter.存档列表['云端修行'].存档数据)?.角色?.属性?.灵气?.当前 ?? 0 }}/{{ normalizeSaveDataV3(selectedCharacter.存档列表['云端修行'].存档数据)?.角色?.属性?.灵气?.上限 ?? 0 }}</span>
+                    <span class="label">内力</span>
+                    <span class="value">{{ normalizeSaveDataV3(selectedCharacter.存档列表['云端修行'].存档数据)?.角色?.属性?.内力?.当前 ?? normalizeSaveDataV3(selectedCharacter.存档列表['云端修行'].存档数据)?.角色?.属性?.灵气?.当前 ?? 0 }}/{{ normalizeSaveDataV3(selectedCharacter.存档列表['云端修行'].存档数据)?.角色?.属性?.内力?.上限 ?? normalizeSaveDataV3(selectedCharacter.存档列表['云端修行'].存档数据)?.角色?.属性?.灵气?.上限 ?? 0 }}</span>
                   </div>
                   <div class="stat vital-sense">
-                    <span class="label">神识</span>
-                    <span class="value">{{ normalizeSaveDataV3(selectedCharacter.存档列表['云端修行'].存档数据)?.角色?.属性?.神识?.当前 ?? 0 }}/{{ normalizeSaveDataV3(selectedCharacter.存档列表['云端修行'].存档数据)?.角色?.属性?.神识?.上限 ?? 0 }}</span>
+                    <span class="label">感知</span>
+                    <span class="value">{{ normalizeSaveDataV3(selectedCharacter.存档列表['云端修行'].存档数据)?.角色?.属性?.感知?.当前 ?? normalizeSaveDataV3(selectedCharacter.存档列表['云端修行'].存档数据)?.角色?.属性?.神识?.当前 ?? 0 }}/{{ normalizeSaveDataV3(selectedCharacter.存档列表['云端修行'].存档数据)?.角色?.属性?.感知?.上限 ?? normalizeSaveDataV3(selectedCharacter.存档列表['云端修行'].存档数据)?.角色?.属性?.神识?.上限 ?? 0 }}</span>
                   </div>
                   <div class="stat">
                     <span class="label">声望</span>
@@ -497,6 +504,7 @@ import { ensureSaveDataHasTavernNsfw } from '@/utils/nsfw';
 import { isSaveDataV3, migrateSaveDataToLatest } from '@/utils/saveMigration';
 import { validateSaveDataV3 } from '@/utils/saveValidationV3';
 import { createDadBundle, unwrapDadBundle } from '@/utils/dadBundle';
+import { downloadFullBackup, isAutoBackupEnabled, setAutoBackupEnabled } from '@/utils/saveBackup';
 import type { SaveDataV3 } from '@/types/saveSchemaV3';
 import { verifyStoredToken } from '@/services/request';
 import { isBackendConfigured } from '@/services/backendConfig';
@@ -528,6 +536,7 @@ const detailsCharacter = ref<CharacterProfile | null>(null);
 const promptInput = ref<HTMLInputElement | null>(null);
 const fileInput = ref<HTMLInputElement | null>(null);
 const isCharacterPanelOpen = ref(false);
+const autoBackupEnabled = ref(isAutoBackupEnabled());
 const loading = ref(false);
 const isLoadingSaves = ref(false); // 新增：用于控制存档加载状态
 const importMode = ref<'character' | 'saves'>('character');
@@ -1297,6 +1306,27 @@ const importSaves = () => {
   fileInput.value?.click();
 };
 
+// 备份全部角色存档到本机
+const handleBackupAll = async () => {
+  loading.value = true;
+  try {
+    const count = await downloadFullBackup(characterStore.rootState.角色列表);
+    toast.success(`已备份全部存档（${count} 个角色），还原时点「导入」选备份档即可`);
+  } catch (error) {
+    console.error('备份全部存档失败', error);
+    toast.error('备份失败: ' + (error instanceof Error ? error.message : '未知错误'));
+  } finally {
+    loading.value = false;
+  }
+};
+
+// 每日自动备份开关
+const toggleAutoBackup = () => {
+  autoBackupEnabled.value = !autoBackupEnabled.value;
+  setAutoBackupEnabled(autoBackupEnabled.value);
+  toast.info(autoBackupEnabled.value ? '每日自动备份已开启' : '每日自动备份已关闭');
+};
+
 // 导入角色
 const importCharacter = () => {
   importMode.value = 'character';
@@ -1319,6 +1349,44 @@ const handleImportFile = async (event: Event) => {
     const text = await file.text();
     const data = JSON.parse(text);
     const unwrapped = unwrapDadBundle(data);
+
+    // 全存档备份档：逐一还原所有角色（不分导入模式）
+    if (unwrapped.type === 'backup' && Array.isArray(unwrapped.payload?.characters)) {
+      const list = unwrapped.payload.characters;
+      if (!list.length) {
+        throw new Error('备份文件中没有角色');
+      }
+      const names = list.map((c: any) => c?.角色信息?.角色?.名字 || '未知角色').join('、');
+      showConfirm(
+        '还原全存档备份',
+        `确定要还原备份中的 ${list.length} 个角色（${names}）吗？同名角色可能被拒绝，建议先备份现有存档。`,
+        async () => {
+          loading.value = true;
+          let ok = 0;
+          const failed: string[] = [];
+          for (const c of list) {
+            try {
+              const characterData = c.角色信息;
+              characterData.存档列表 = {};
+              if (Array.isArray(c.存档列表)) {
+                characterData._导入存档列表 = c.存档列表;
+              }
+              await characterStore.importCharacter(characterData);
+              ok++;
+            } catch (error) {
+              console.error('还原角色失败', error);
+              failed.push(c?.角色信息?.角色?.名字 || '未知角色');
+            }
+          }
+          loading.value = false;
+          resetInput();
+          if (ok) toast.success(`成功还原 ${ok} 个角色`);
+          if (failed.length) toast.error(`以下角色还原失败（可能同名已存在）: ${failed.join('、')}`);
+        },
+        resetInput
+      );
+      return;
+    }
 
     if (importMode.value === 'saves') {
       const savesToImport = (() => {
