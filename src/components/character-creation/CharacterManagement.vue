@@ -117,7 +117,7 @@
               <span class="count-chip">{{ allCharacterCount }}</span>
             </div>
             <div class="panel-head-actions">
-              <button type="button" class="cc-btn small" :title="$t('备份全部角色存档到本机（导入时选备份档即可还原）')" @click="handleBackupAll">
+              <button type="button" class="cc-btn small" :title="$t('备份全部角色存档（已设定云端备份时上传到 GitHub，否则下载到本机）')" @click="handleBackupAll">
                 <Download :size="14" />
                 <span>{{ $t('备份全部') }}</span>
               </button>
@@ -537,6 +537,7 @@ import { createDadBundle, unwrapDadBundle } from '@/utils/dadBundle';
 import {
   downloadFullBackup, isAutoBackupEnabled, setAutoBackupEnabled,
   getGitHubBackupConfig, setGitHubBackupConfig, testGitHubBackupConfig, fetchBackupFromGitHub,
+  uploadBackupToGitHub,
 } from '@/utils/saveBackup';
 import type { SaveDataV3 } from '@/types/saveSchemaV3';
 import { verifyStoredToken } from '@/services/request';
@@ -1344,12 +1345,17 @@ const importSaves = () => {
   fileInput.value?.click();
 };
 
-// 备份全部角色存档到本机
+// 备份全部角色存档：已设定 GitHub 时上云，否则下载到本机
 const handleBackupAll = async () => {
   loading.value = true;
   try {
-    const count = await downloadFullBackup(characterStore.rootState.角色列表);
-    toast.success(`已备份全部存档（${count} 个角色），还原时点「导入」选备份档即可`);
+    if (getGitHubBackupConfig()) {
+      const count = await uploadBackupToGitHub(characterStore.rootState.角色列表);
+      toast.success(`已备份全部存档（${count} 个角色）到 GitHub 私人 repo`);
+    } else {
+      const count = await downloadFullBackup(characterStore.rootState.角色列表);
+      toast.success(`已备份全部存档（${count} 个角色），还原时点「导入」选备份档即可`);
+    }
   } catch (error) {
     console.error('备份全部存档失败', error);
     toast.error('备份失败: ' + (error instanceof Error ? error.message : '未知错误'));
