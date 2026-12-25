@@ -25,18 +25,19 @@
       </div>
       <label class="gh-switch"><input v-model="dailyEnabled" type="checkbox" @change="onDailyToggle" /><span></span></label>
     </div>
+    <p v-if="cloudInfo" class="gh-status">{{ cloudInfo }}</p>
     <p v-if="status" class="gh-status">{{ status }}</p>
   </div>
 </template>
 
 <script setup lang="ts">
-import { ref } from 'vue';
+import { onMounted, ref } from 'vue';
 import { useCharacterStore } from '@/stores/characterStore';
 import { confirmDialog } from '@/composables/useDialog';
 import { toast } from '@/utils/toast';
 import {
   downloadFullBackup, uploadBackupToGitHub, fetchBackupFromGitHub, importBackupCharacters,
-  getGitHubBackupConfig, setGitHubBackupConfig, testGitHubBackupConfig,
+  getGitHubBackupConfig, setGitHubBackupConfig, testGitHubBackupConfig, fetchGitHubBackupInfo,
   isAutoBackupEnabled, setAutoBackupEnabled,
 } from '@/utils/saveBackup';
 
@@ -48,8 +49,33 @@ const repo = ref(getGitHubBackupConfig()?.repo || '');
 const token = ref(getGitHubBackupConfig()?.token || '');
 const configured = ref(!!getGitHubBackupConfig());
 const status = ref('');
+const cloudInfo = ref('');
 const busy = ref(false);
 const dailyEnabled = ref(isAutoBackupEnabled());
+
+// 显示云端状态：连的是哪个 repo、最新备份是什么时候（双电脑对不上的时候先看这里）
+const refreshCloudInfo = async () => {
+  if (!getGitHubBackupConfig()) {
+    cloudInfo.value = '';
+    return;
+  }
+  try {
+    const info = await fetchGitHubBackupInfo();
+    if (!info) {
+      cloudInfo.value = `已连接 ${getGitHubBackupConfig()?.repo}，但云端还没有备份档，请按「立即备份全部」`;
+      return;
+    }
+    const when = info.committedAt
+      ? new Date(info.committedAt).toLocaleString('zh-TW', { hour12: false })
+      : '时间未知';
+    const mb = (info.size / 1024 / 1024).toFixed(1);
+    cloudInfo.value = `云端 ${info.repo}｜最新备份 ${when}（${mb} MB）`;
+  } catch (error) {
+    cloudInfo.value = '云端状态查询失败：' + (error instanceof Error ? error.message : '未知错误');
+  }
+};
+
+onMounted(refreshCloudInfo);
 
 const onDailyToggle = () => {
   setAutoBackupEnabled(dailyEnabled.value);
@@ -86,6 +112,7 @@ const saveConfig = async () => {
     emit('configured-change', true);
     status.value = `已连接 ${fullName}（${isPrivate ? '私人' : '公开'} repo），每日备份将自动上传到这里`;
     toast.success('GitHub 云端备份设定完成');
+    await refreshCloudInfo();
   } catch (error) {
     status.value = '';
     toast.error('连线测试失败: ' + (error instanceof Error ? error.message : '未知错误'));
@@ -99,6 +126,7 @@ const clearConfig = () => {
   configured.value = false;
   emit('configured-change', false);
   token.value = '';
+  cloudInfo.value = '';
   status.value = '已清除设定，每日备份改回下载到本机';
   toast.info('GitHub 云端备份已关闭');
 };
@@ -109,6 +137,7 @@ const backupNow = async () => {
     if (getGitHubBackupConfig()) {
       const count = await uploadBackupToGitHub(characterStore.rootState.角色列表);
       toast.success(`已备份全部存档（${count} 个角色）到 GitHub 私人 repo`);
+      await refreshCloudInfo();
     } else {
       const count = await downloadFullBackup(characterStore.rootState.角色列表);
       toast.success(`已备份全部存档（${count} 个角色）到下载文件夹`);
@@ -120,20 +149,35 @@ const backupNow = async () => {
   }
 };
 
+const existingIdByName = (name: string): string | null => {
+  const entry = Object.entries(characterStore.rootState.角色列表 || {}).find(
+    ([, p]: [string, any]) => p?.角色?.名字 === name,
+  );
+  return entry ? entry[0] : null;
+};
+
 const restore = async () => {
   busy.value = true;
   try {
     const list = await fetchBackupFromGitHub();
-    const names = list.map((c: any) => c?.角色信息?.角色?.名字 || '未知角色').join('、');
+    const names = list.map((c: any) => c?.角色信息?.角色?.名字 || '未知角色');
+    const overwrites = names.filter((n) => existingIdByName(n));
     const ok = await confirmDialog({
       title: '还原全存档备份',
-      message: `确定要还原备份中的 ${list.length} 个角色（${names}）吗？同名角色可能被拒绝，建议先备份现有存档。`,
-      confirmText: '还原',
+      message: overwrites.length
+        ? `确定要还原备份中的 ${list.length} 个角色（${names.join('、')}）吗？本机同名角色（${overwrites.join('、')}）将被云端版本覆盖，本机进度无法恢复。`
+        : `确定要还原备份中的 ${list.length} 个角色（${names.join('、')}）吗？`,
+      confirmText: overwrites.length ? '覆盖还原' : '还原',
+      danger: overwrites.length > 0,
     });
     if (!ok) return;
-    const { ok: done, failed } = await importBackupCharacters(list, (d) => characterStore.importCharacter(d));
-    if (done) toast.success(`成功还原 ${done} 个角色`);
-    if (failed.length) toast.error(`以下角色还原失败（可能同名已存在）: ${failed.join('、')}`);
+    const { ok: done, failed, overwritten } = await importBackupCharacters(
+      list,
+      (d) => characterStore.importCharacter(d),
+      { existingIdByName, deleteCharacter: (id) => characterStore.deleteCharacter(id) },
+    );
+    if (done) toast.success(`成功还原 ${done} 个角色${overwritten.length ? `（覆盖 ${overwritten.join('、')}）` : ''}`);
+    if (failed.length) toast.error(`以下角色还原失败: ${failed.join('、')}`);
   } catch (error) {
     toast.error('从 GitHub 还原失败: ' + (error instanceof Error ? error.message : '未知错误'));
   } finally {
