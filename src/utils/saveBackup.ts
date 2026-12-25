@@ -250,18 +250,68 @@ export async function fetchBackupFromGitHub(): Promise<any[]> {
   return characters;
 }
 
+export interface GitHubBackupInfo {
+  repo: string;
+  /** 备份档大小（bytes） */
+  size: number;
+  /** 最新一次备份 commit 时间（ISO），查不到时为 null */
+  committedAt: string | null;
+  message: string | null;
+}
+
+/** 查询云端最新备份状态；repo 里还没有备份档时返回 null。 */
+export async function fetchGitHubBackupInfo(): Promise<GitHubBackupInfo | null> {
+  const cfg = getGitHubBackupConfig();
+  if (!cfg) return null;
+  const metaRes = await githubApi(cfg, 'GET', `/repos/${cfg.repo}/contents/${GITHUB_BACKUP_PATH}`);
+  if (metaRes.status === 404) return null;
+  if (!metaRes.ok) throw new Error(githubErrorMessage(metaRes.status));
+  const meta = await metaRes.json();
+  let committedAt: string | null = null;
+  let message: string | null = null;
+  try {
+    const commitsRes = await githubApi(
+      cfg, 'GET', `/repos/${cfg.repo}/commits?path=${GITHUB_BACKUP_PATH}&per_page=1`,
+    );
+    if (commitsRes.ok) {
+      const commits = await commitsRes.json();
+      if (Array.isArray(commits) && commits.length) {
+        committedAt = commits[0]?.commit?.committer?.date || commits[0]?.commit?.author?.date || null;
+        message = commits[0]?.commit?.message || null;
+      }
+    }
+  } catch {
+    // commit 时间查不到不影响主要资讯
+  }
+  return { repo: cfg.repo, size: meta.size || 0, committedAt, message };
+}
+
 /**
  * 逐一还原备份中的角色（备份档导入与 GitHub 还原共用）。
  * importCharacter 为 characterStore.importCharacter。
+ * 提供 overwrite 时，同名角色先删除再汇入（双电脑同步用）；呼叫端须先向使用者确认。
  */
 export async function importBackupCharacters(
   list: any[],
   importCharacter: (data: any) => Promise<unknown>,
-): Promise<{ ok: number; failed: string[] }> {
+  overwrite?: {
+    existingIdByName: (name: string) => string | null;
+    deleteCharacter: (id: string) => Promise<unknown>;
+  },
+): Promise<{ ok: number; failed: string[]; overwritten: string[] }> {
   let ok = 0;
   const failed: string[] = [];
+  const overwritten: string[] = [];
   for (const c of list) {
+    const name = c?.角色信息?.角色?.名字 || '未知角色';
     try {
+      if (overwrite) {
+        const existingId = overwrite.existingIdByName(name);
+        if (existingId) {
+          await overwrite.deleteCharacter(existingId);
+          overwritten.push(name);
+        }
+      }
       const characterData = c.角色信息;
       characterData.存档列表 = {};
       if (Array.isArray(c.存档列表)) {
@@ -271,10 +321,10 @@ export async function importBackupCharacters(
       ok++;
     } catch (error) {
       console.error('还原角色失败', error);
-      failed.push(c?.角色信息?.角色?.名字 || '未知角色');
+      failed.push(name);
     }
   }
-  return { ok, failed };
+  return { ok, failed, overwritten };
 }
 
 /**
