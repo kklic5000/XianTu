@@ -1348,17 +1348,30 @@ const toggleAutoBackup = () => {
 
 // 还原全存档备份的角色清单（备份档导入用；GitHub 还原在 GitHubBackupSettings 组件内）
 const restoreBackupCharacters = (list: any[], onDone?: () => void) => {
-  const names = list.map((c: any) => c?.角色信息?.角色?.名字 || '未知角色').join('、');
+  const names = list.map((c: any) => c?.角色信息?.角色?.名字 || '未知角色');
+  const existingIdByName = (name: string): string | null => {
+    const entry = Object.entries(characterStore.rootState.角色列表 || {}).find(
+      ([, p]: [string, any]) => p?.角色?.名字 === name,
+    );
+    return entry ? entry[0] : null;
+  };
+  const overwrites = names.filter((n) => existingIdByName(n));
   showConfirm(
     '还原全存档备份',
-    `确定要还原备份中的 ${list.length} 个角色（${names}）吗？同名角色可能被拒绝，建议先备份现有存档。`,
+    overwrites.length
+      ? `确定要还原备份中的 ${list.length} 个角色（${names.join('、')}）吗？本机同名角色（${overwrites.join('、')}）将被备份版本覆盖，本机进度无法恢复。`
+      : `确定要还原备份中的 ${list.length} 个角色（${names.join('、')}）吗？`,
     async () => {
       loading.value = true;
-      const { ok, failed } = await importBackupCharacters(list, (d) => characterStore.importCharacter(d));
+      const { ok, failed, overwritten } = await importBackupCharacters(
+        list,
+        (d) => characterStore.importCharacter(d),
+        { existingIdByName, deleteCharacter: (id) => characterStore.deleteCharacter(id) },
+      );
       loading.value = false;
       onDone?.();
-      if (ok) toast.success(`成功还原 ${ok} 个角色`);
-      if (failed.length) toast.error(`以下角色还原失败（可能同名已存在）: ${failed.join('、')}`);
+      if (ok) toast.success(`成功还原 ${ok} 个角色${overwritten.length ? `（覆盖 ${overwritten.join('、')}）` : ''}`);
+      if (failed.length) toast.error(`以下角色还原失败: ${failed.join('、')}`);
     },
     onDone
   );
