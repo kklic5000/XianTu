@@ -145,6 +145,14 @@
               <section class="gm-section nd-vitals">
                 <VitalRow v-for="v in npcVitals(selected)" :key="v.key" :info="v" />
               </section>
+              <section v-if="artsOf(selected).length" class="gm-section">
+                <h4 class="gm-label">功法</h4>
+                <div class="chips">
+                  <span v-for="art in artsOf(selected)" :key="art.name" class="gm-chip gold" :title="art.source">
+                    {{ art.name }}<template v-if="art.proficiency !== null"> · {{ art.proficiency }}</template>
+                  </span>
+                </div>
+              </section>
               <section v-if="talentsOf(selected).length" class="gm-section">
                 <h4 class="gm-label">天赋</h4>
                 <div class="chips">
@@ -444,10 +452,26 @@ const npcVitals = (n: NpcProfile) => {
   const age = n.出生日期 ? ageFrom(n.出生日期, gs.gameTime) : 0;
   return [
     vitalInfo('气血', a.气血?.当前, a.气血?.上限),
-    vitalInfo('灵气', a.灵气?.当前, a.灵气?.上限),
-    vitalInfo('神识', a.神识?.当前, a.神识?.上限),
+    vitalInfo('内力', a.内力?.当前 ?? a.灵气?.当前, a.内力?.上限 ?? a.灵气?.上限),
+    vitalInfo('感知', a.感知?.当前 ?? a.神识?.当前, a.感知?.上限 ?? a.神识?.上限),
     vitalInfo('寿元', age, a.寿元上限),
   ];
+};
+const artsOf = (n: NpcProfile) => {
+  const raw = (n as any).功法;
+  const list = Array.isArray(raw) ? raw : raw && typeof raw === 'object' ? Object.values(raw) : [];
+  return list
+    .map((a: any) => {
+      if (typeof a === 'string') return { name: a, proficiency: null as number | null, source: '' };
+      const name = a?.名称 || a?.name || '';
+      const prof = Number(a?.熟练度);
+      return {
+        name,
+        proficiency: Number.isFinite(prof) ? prof : null,
+        source: a?.来源 ? `来源：${a.来源}` : '',
+      };
+    })
+    .filter((a) => a.name);
 };
 
 const privateRows = computed(() => {
