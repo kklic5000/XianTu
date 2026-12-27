@@ -91,12 +91,14 @@ export const REPUTATION_COLOR: Record<ReputationTone, string> = {
 
 // ─── 四维 ────────────────────────────────────────────────
 
-export type VitalKey = '气血' | '灵气' | '神识' | '寿元';
+export type VitalKey = '气血' | '灵气' | '神识' | '内力' | '感知' | '寿元';
 
 export const VITAL_META: Record<VitalKey, { icon: string; tone: string }> = {
   气血: { icon: bloodIcon, tone: 'var(--gm-hp)' },
   灵气: { icon: spiritIcon, tone: 'var(--gm-mp)' },
   神识: { icon: senseIcon, tone: 'var(--gm-sense)' },
+  内力: { icon: spiritIcon, tone: 'var(--gm-mp)' },
+  感知: { icon: senseIcon, tone: 'var(--gm-sense)' },
   寿元: { icon: lifespanIcon, tone: 'var(--gm-life)' },
 };
 
@@ -123,8 +125,8 @@ export function playerVitals(attributes: unknown, age: number): VitalInfo[] {
   const a = (isObj(attributes) ? attributes : {}) as Record<string, any>;
   return [
     vitalInfo('气血', a.气血?.当前, a.气血?.上限),
-    vitalInfo('灵气', a.灵气?.当前, a.灵气?.上限),
-    vitalInfo('神识', a.神识?.当前, a.神识?.上限),
+    vitalInfo('内力', a.内力?.当前 ?? a.灵气?.当前, a.内力?.上限 ?? a.灵气?.上限),
+    vitalInfo('感知', a.感知?.当前 ?? a.神识?.当前, a.感知?.上限 ?? a.神识?.上限),
     vitalInfo('寿元', age, a.寿命?.上限),
   ];
 }
