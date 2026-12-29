@@ -1478,6 +1478,83 @@ ${step1Text}
       console.warn('[AI双向系统] 建档看门狗失败（忽略）:', e);
     }
 
+    // 金庸模式：時間/修為看門狗。時間與境界進度原本全靠 AI 自覺下指令，結果不是凍結
+    // （說閉關跳時間，指令沒下）就是暴漲（跳兩個月一次灌滿）。改由程式結算：
+    // 1) 解析敘事標題【…年…月…日 HH:MM】，標題時間晚於「存檔時間+本回合時間指令」時，
+    //    自動把存檔時間同步到標題（故事跳多久，時間就跳多久）。
+    // 2) 境界進度按本回合流逝天數自動結算：敘事含練功/閉關/打坐/苦修 0.5/日，日常 0.05/日；
+    //    與 AI 已下的進度指令合計，單回合增幅上限 +10，進度不超過下一級所需。
+    // 3) 清除改名殘留的繁體「內力」欄位（與簡體「内力」並存時）。
+    try {
+      const narrative = typeof (response as any).text === 'string' ? (response as any).text : '';
+      const attrs: any = (saveData as any).角色?.属性 ?? {};
+      if (attrs.內力 !== undefined && attrs.内力 !== undefined) {
+        delete attrs.內力;
+        console.warn('[AI双向系统] 時間/修為看門狗: 清除殘留欄位 角色.属性.內力');
+      }
+      const toMinutes = (t: any): number | null => {
+        if (!t || typeof t !== 'object') return null;
+        const { 年, 月, 日, 小时, 分钟 } = t;
+        if (![年, 月, 日].every((v: any) => Number.isFinite(Number(v)))) return null;
+        return (((Number(年) * 12 + (Number(月) - 1)) * 30 + (Number(日) - 1)) * 24 + (Number(小时) || 0)) * 60 + (Number(分钟) || 0);
+      };
+      const fromMinutes = (mins: number): any => {
+        const totalDays = Math.floor(mins / 1440);
+        const rem = mins - totalDays * 1440;
+        const 年 = Math.floor(totalDays / 360);
+        const dayOfYear = totalDays - 年 * 360;
+        return { 年, 月: Math.floor(dayOfYear / 30) + 1, 日: (dayOfYear % 30) + 1, 小时: Math.floor(rem / 60), 分钟: rem % 60 };
+      };
+      const stored = (saveData as any).元数据?.时间;
+      const storedMins = toMinutes(stored);
+      if (narrative && storedMins !== null) {
+        const cmds: any[] = Array.isArray(response.tavern_commands) ? response.tavern_commands : [];
+        // 本回合時間指令造成的流逝（add 分钟/小时/日/月/年 與 set 整體時間）
+        let cmdMins = storedMins;
+        for (const c of cmds) {
+          if (typeof c?.key !== 'string') continue;
+          if (c.action === 'set' && c.key === '元数据.时间') {
+            const v = toMinutes(c.value);
+            if (v !== null) cmdMins = v;
+          } else if (c.action === 'add' && typeof c.value === 'number') {
+            const unit: Record<string, number> = { '元数据.时间.分钟': 1, '元数据.时间.小时': 60, '元数据.时间.日': 1440, '元数据.时间.月': 43200, '元数据.时间.年': 518400 };
+            if (unit[c.key]) cmdMins += c.value * unit[c.key];
+          }
+        }
+        const head = narrative.match(/【[^】]*?(\d{3,4})年(\d{1,2})月(\d{1,2})日(?:\s*(\d{1,2})[:：](\d{1,2}))?/);
+        let effectiveMins = cmdMins;
+        const autoCmds: any[] = [];
+        if (head) {
+          const headMins = toMinutes({ 年: +head[1], 月: +head[2], 日: +head[3], 小时: head[4] ? +head[4] : (stored.小时 ?? 0), 分钟: head[5] ? +head[5] : (stored.分钟 ?? 0) });
+          if (headMins !== null && headMins > cmdMins) {
+            effectiveMins = headMins;
+            autoCmds.push({ action: 'set', key: '元数据.时间', value: fromMinutes(headMins) });
+            console.warn(`[AI双向系统] 時間看門狗: 敘事標題時間晚於指令時間，同步存檔時間 -> ${head[1]}年${head[2]}月${head[3]}日`);
+          }
+        }
+        const elapsedDays = Math.max(0, (effectiveMins - storedMins) / 1440);
+        const realm: any = attrs.境界 ?? {};
+        const cur = Number(realm.当前进度);
+        const need = Number(realm.下一级所需);
+        if (elapsedDays > 0 && Number.isFinite(cur) && Number.isFinite(need) && need > 0 && cur < need) {
+          let gmGain = 0;
+          for (const c of cmds) {
+            if (c?.action === 'add' && c?.key === '角色.属性.境界.当前进度' && typeof c.value === 'number' && c.value > 0) gmGain += c.value;
+          }
+          const training = /练功|練功|闭关|閉關|打坐|苦修|吐纳|吐納/.test(narrative);
+          const autoGain = Math.min(elapsedDays * (training ? 0.5 : 0.05), Math.max(0, 10 - gmGain), need - cur - gmGain);
+          if (autoGain >= 0.1) {
+            const gain = Math.round(autoGain * 10) / 10;
+            autoCmds.push({ action: 'add', key: '角色.属性.境界.当前进度', value: gain });
+            console.warn(`[AI双向系统] 修為看門狗: 流逝${elapsedDays.toFixed(1)}日(${training ? '練功' : '日常'}) 自動進度 +${gain}（AI已加 ${gmGain}）`);
+          }
+        }
+        if (autoCmds.length) response.tavern_commands = [...cmds, ...autoCmds];
+      }
+    } catch (e) {
+      console.warn('[AI双向系统] 時間/修為看門狗失敗（忽略）:', e);
+    }
+
     if (!response.tavern_commands?.length) {
       return { saveData, stateChanges: { changes, timestamp: new Date().toISOString() } };
     }
